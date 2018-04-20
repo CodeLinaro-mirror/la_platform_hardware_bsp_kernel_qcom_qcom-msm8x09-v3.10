@@ -20,6 +20,7 @@
 #include <linux/wait.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/avtimer_kernel.h>
 #include <sound/core.h>
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
@@ -668,6 +669,45 @@ static void populate_codec_list(struct msm_compr_audio *prtd)
 	prtd->compr_cap.codecs[11] = SND_AUDIOCODEC_APE;
 }
 
+uint16_t get_bitwidth_from_format(uint32_t format)
+{
+uint16_t bit_width;
+	switch (format) {
+	case SNDRV_PCM_FORMAT_S32_LE:
+		bit_width = 32;
+		break;
+	case SNDRV_PCM_FORMAT_S24_LE:
+		bit_width = 24;
+		break;
+	case SNDRV_PCM_FORMAT_S24_3LE:
+		bit_width = 24;
+		break;
+	case SNDRV_PCM_FORMAT_S16_LE:
+	default:
+		bit_width = 16;
+		break;
+	}
+	return bit_width;
+}
+
+uint16_t get_wordsize_from_format(uint32_t format)
+{
+uint16_t sample_word_size;
+	switch (format) {
+	case SNDRV_PCM_FORMAT_S24_LE:
+		sample_word_size = 32;
+		break;
+	case SNDRV_PCM_FORMAT_S24_3LE:
+		sample_word_size = 24;
+		break;
+	case SNDRV_PCM_FORMAT_S16_LE:
+	default:
+		sample_word_size = 16;
+		break;
+	}
+	return sample_word_size;
+}
+
 static int msm_compr_send_media_format_block(struct snd_compr_stream *cstream,
 					     int stream_id,
 					     bool use_gapless_codec_options)
@@ -690,6 +730,7 @@ static int msm_compr_send_media_format_block(struct snd_compr_stream *cstream,
 	uint16_t bit_width = 16;
 	bool use_default_chmap = true;
 	char *chmap = NULL;
+	uint16_t sample_word_size;
 
 	pr_debug("%s: use_gapless_codec_options %d\n",
 			__func__, use_gapless_codec_options);
@@ -713,15 +754,19 @@ static int msm_compr_send_media_format_block(struct snd_compr_stream *cstream,
 			chmap =
 			    pdata->ch_map[rtd->dai_link->be_id]->channel_map;
 		}
-		if (prtd->codec_param.codec.format == SNDRV_PCM_FORMAT_S24_LE)
-			bit_width = 24;
-		ret = q6asm_media_format_block_pcm_format_support_v2(
+
+		bit_width = get_bitwidth_from_format(prtd->codec_param.codec.format);
+		sample_word_size = get_wordsize_from_format(prtd->codec_param.codec.format);
+
+		ret = q6asm_media_format_block_pcm_format_support_v3(
 							prtd->audio_client,
 							prtd->sample_rate,
 							prtd->num_channels,
-							bit_width, stream_id,
+							bit_width,
+							stream_id,
 							use_default_chmap,
-							chmap);
+							chmap,
+							sample_word_size);
 		if (ret < 0)
 			pr_err("%s: CMD Format block failed\n", __func__);
 
@@ -947,11 +992,7 @@ static int msm_compr_configure_dsp(struct snd_compr_stream *cstream)
 	};
 
 	pr_debug("%s: stream_id %d\n", __func__, ac->stream_id);
-	if (prtd->codec_param.codec.format == SNDRV_PCM_FORMAT_S24_LE)
-		bits_per_sample = 24;
-	if (prtd->codec_param.codec.format == SNDRV_PCM_FORMAT_S32_LE)
-		bits_per_sample = 32;
-
+	bits_per_sample = get_wordsize_from_format(prtd->codec_param.codec.format);
 	if (prtd->compr_passthr != LEGACY_PCM) {
 		ret = q6asm_open_write_compressed(ac, prtd->codec,
 						  prtd->compr_passthr);
@@ -972,8 +1013,9 @@ static int msm_compr_configure_dsp(struct snd_compr_stream *cstream)
 			return ret;
 		}
 	} else {
-		pr_debug("%s: stream_id %d\n", __func__, ac->stream_id);
-		ret = q6asm_stream_open_write_v2(ac,
+		pr_debug("%s: stream_id %d bits_per_sample %d\n",
+				__func__, ac->stream_id, bits_per_sample);
+		ret = q6asm_stream_open_write_v3(ac,
 				prtd->codec, bits_per_sample,
 				ac->stream_id,
 				prtd->gapless_state.use_dsp_gapless_mode);
@@ -1503,7 +1545,7 @@ static int msm_compr_trigger(struct snd_compr_stream *cstream, int cmd)
 	unsigned long flags;
 	int stream_id;
 	uint32_t stream_index;
-
+	uint16_t bits_per_sample = 16;
 	if (cstream->direction != SND_COMPRESS_PLAYBACK) {
 		pr_err("%s: Unsupported stream type\n", __func__);
 		return -EINVAL;
@@ -1887,9 +1929,12 @@ static int msm_compr_trigger(struct snd_compr_stream *cstream, int cmd)
 			}
 			break;
 		}
-		pr_debug("%s: open_write stream_id %d", __func__, stream_id);
-		rc = q6asm_stream_open_write_v2(prtd->audio_client,
-				prtd->codec, 16,
+
+		bits_per_sample = get_wordsize_from_format(prtd->codec_param.codec.format);
+		pr_debug("%s: open_write stream_id %d bits_per_sample %d",
+				__func__, stream_id, bits_per_sample);
+		rc = q6asm_stream_open_write_v3(prtd->audio_client,
+				prtd->codec, bits_per_sample,
 				stream_id,
 				prtd->gapless_state.use_dsp_gapless_mode);
 		if (rc < 0) {
@@ -2213,6 +2258,48 @@ static int msm_compr_set_metadata(struct snd_compr_stream *cstream,
 
 	return 0;
 }
+
+static int msm_compr_get_metadata(struct snd_compr_stream *cstream,
+                                      struct snd_compr_metadata *metadata)
+{
+	struct msm_compr_audio *prtd;
+	struct audio_client *ac;
+	int ret = -EINVAL;
+	uint64_t ses_time = 0, frames = 0, abs_time = 0;
+	uint64_t *val = NULL, *val1 = NULL;
+	int64_t av_offset = 0;
+
+	if (!metadata || !cstream || !cstream->runtime)
+		return ret;
+	if(metadata->key != SNDRV_COMPRESS_DSP_POSITION) {
+		return ret;
+	} else {
+		pr_debug("%s, Got timestamp query", __func__);
+	}
+	prtd = cstream->runtime->private_data;
+	if (!prtd || !prtd->audio_client) {
+		pr_err("%s: prtd or audio client is NULL\n", __func__);
+		return ret;
+	}
+	ac = prtd->audio_client;
+	ret = q6asm_get_session_time_v2(prtd->audio_client, &ses_time, &abs_time);
+	if (ret) {
+		pr_err("%s: get_path_delay failed, ret=%d\n", __func__, ret);
+		return ret;
+	}
+	frames = div64_u64((ses_time * prtd->sample_rate), 1000000);
+
+	ret = avcs_core_query_timer_offset(&av_offset);
+
+	val = (uint64_t *) &metadata->value[0];
+	*val = frames; val1 = val + 1;
+
+	*val1 = abs_time + av_offset;
+	pr_debug("%s, vals f %lld, t %lld, avoff %lld, abst %lld, sess_time %llu sr %d\n",
+			__func__, *val, *val1, av_offset, abs_time, ses_time, prtd->sample_rate);
+	return ret;
+}
+
 
 static int msm_compr_set_next_track_param(struct snd_compr_stream *cstream,
 				union snd_codec_options *codec_options)
@@ -3047,7 +3134,8 @@ static struct snd_compr_ops msm_compr_ops = {
 	.trigger		= msm_compr_trigger,
 	.pointer		= msm_compr_pointer,
 	.set_params		= msm_compr_set_params,
-	.set_metadata		= msm_compr_set_metadata,
+	.set_metadata	= msm_compr_set_metadata,
+	.get_metadata	= msm_compr_get_metadata,
 	.set_next_track_param	= msm_compr_set_next_track_param,
 	.ack			= msm_compr_ack,
 	.copy			= msm_compr_copy,

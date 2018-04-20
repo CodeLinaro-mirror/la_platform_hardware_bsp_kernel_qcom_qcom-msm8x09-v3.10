@@ -20,5 +20,6 @@
 int avcs_core_open(void);
 int avcs_core_disable_power_collapse(int disable);/* true or flase */
 int avcs_core_query_timer(uint64_t *avtimer_tick);
+int avcs_core_query_timer_offset(uint64_t *av_offset);
 
 #endif

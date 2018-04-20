@@ -532,21 +532,17 @@ snd_compr_set_params(struct snd_compr_stream *stream, unsigned long arg)
 			retval = -EFAULT;
 			goto out;
 		}
-
 		retval = snd_compress_check_input(params);
 		if (retval)
 			goto out;
-
 		retval = snd_compr_allocate_buffer(stream, params);
 		if (retval) {
 			retval = -ENOMEM;
 			goto out;
 		}
-
 		retval = stream->ops->set_params(stream, params);
 		if (retval)
 			goto out;
-
 		stream->metadata_set = false;
 		stream->next_track = false;
 
@@ -780,9 +776,7 @@ static int snd_compr_set_next_track_param(struct snd_compr_stream *stream,
 		return -EFAULT;
 
 	retval = stream->ops->set_next_track_param(stream, &codec_options);
-	if (retval != 0)
-		return retval;
-	return 0;
+	return retval;
 }
 
 static int snd_compress_simple_ioctls(struct file *file,
